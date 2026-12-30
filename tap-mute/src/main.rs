@@ -1,6 +1,4 @@
-//! Cetra Tap Mute: turns the Play/Pause media key (one tap on the earbud) into a mic mute toggle.
-//! Uses RegisterHotKey for media keys only, so it never sees typing. "Set up tap" can learn a
-//! different media key, or a report the headset sends that Windows doesn't turn into a key.
+//! Cetra Tap Mute: one tap on a Cetra Open Wireless earbud mutes or unmutes the mic in Windows.
 #![windows_subsystem = "windows"]
 
 mod log;
@@ -12,7 +10,7 @@ use mic::Mic;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::time::{Duration, Instant};
-use tap::{Learner, Trigger};
+use tap::{Choice, Learner, Tap, Trigger};
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -22,7 +20,7 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT};
 use windows::Win32::UI::Input::HRAWINPUT;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -31,10 +29,13 @@ const TITLE: PCWSTR = w!("Cetra Tap Mute");
 const CLASS: PCWSTR = w!("CetraTapMuteWindow");
 const SETTINGS: PCWSTR = w!("Software\\CetraTapMute");
 const CLOSE_TO_TRAY: PCWSTR = w!("CloseToTray");
-const TAP: PCWSTR = w!("Tap");
+const EARBUD: PCWSTR = w!("Earbud");
+const LEARNED_TAP: PCWSTR = w!("Tap");
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const SHOW_WINDOW: u32 = WM_APP + 2;
+#[cfg(feature = "fake-taps")]
+const FAKE_TAP: u32 = WM_APP + 3;
 
 const ID_STATUS: usize = 10;
 const ID_DETAIL: usize = 11;
@@ -43,7 +44,8 @@ const ID_CLOSE_TO_TRAY: usize = 101;
 const ID_OPEN: usize = 102;
 const ID_EXIT: usize = 103;
 const ID_COPY_LOG: usize = 104;
-const ID_SET_UP: usize = 105;
+const ID_EARBUD: usize = 105;
+const ID_SET_UP: usize = 106;
 
 const ICON_APP: usize = 1;
 const ICON_LIVE: usize = 2;
@@ -54,12 +56,14 @@ const WIDTH: i32 = 420;
 const HEIGHT: i32 = 264;
 
 /// Control id, then x, y, width and height at 100% scaling.
-const LAYOUT: [(usize, i32, i32, i32, i32); 6] = [
+const LAYOUT: [(usize, i32, i32, i32, i32); 7] = [
     (ID_STATUS, 20, 16, 380, 36),
     (ID_DETAIL, 20, 56, 380, 44),
-    (ID_TOGGLE, 20, 112, 380, 40),
-    (ID_SET_UP, 20, 162, 185, 36),
-    (ID_COPY_LOG, 215, 162, 185, 36),
+    (ID_TOGGLE, 20, 112, 250, 40),
+    // The height here includes the open list.
+    (ID_EARBUD, 20, 168, 250, 180),
+    (ID_SET_UP, 280, 164, 120, 36),
+    (ID_COPY_LOG, 280, 112, 120, 40),
     (ID_CLOSE_TO_TRAY, 20, 218, 380, 26),
 ];
 
@@ -74,10 +78,13 @@ struct App {
     state: RefCell<Option<State>>,
     /// Set while this app is the one that muted the mic, so that closing it can unmute.
     muted_by_us: RefCell<Option<Mic>>,
-    trigger: RefCell<Trigger>,
+    choice: Cell<Choice>,
+    /// The tap learned with "Set up tap", if there is one.
+    trigger: RefCell<Option<Trigger>>,
     learner: RefCell<Option<Learner>>,
-    /// The result of the last tap set-up, shown until the mic state changes.
+    /// The result of the last set-up, shown until the choice changes.
     notice: Cell<Option<&'static str>>,
+    /// Media keys this app holds. None are needed unless one was learned.
     keys: RefCell<Vec<u32>>,
     last_toggle: Cell<Option<Instant>>,
     shown: RefCell<String>,
@@ -90,7 +97,8 @@ thread_local! {
     static APP: App = App {
         state: RefCell::new(None),
         muted_by_us: RefCell::new(None),
-        trigger: RefCell::new(Trigger::Key(tap::PLAY_PAUSE)),
+        choice: Cell::new(Choice::Either),
+        trigger: RefCell::new(None),
         learner: RefCell::new(None),
         notice: Cell::new(None),
         keys: RefCell::new(Vec::new()),
@@ -161,7 +169,7 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             }
             WM_INPUT => {
                 if let Some(bytes) = log::button_report(HRAWINPUT(lparam.0 as *mut _)) {
-                    headset_report(window, &bytes);
+                    on_report(window, &bytes);
                 }
                 return DefWindowProcW(window, message, wparam, lparam);
             }
@@ -171,6 +179,7 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                     log::line("Mute button or menu clicked");
                     toggle(window);
                 }
+                ID_EARBUD if (wparam.0 >> 16) as u32 == CBN_SELCHANGE => choose_earbud(window),
                 ID_SET_UP => set_up_tap(window),
                 ID_COPY_LOG => {
                     let text = match log::copy(window) {
@@ -179,7 +188,7 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                     };
                     let _ = SetDlgItemTextW(window, ID_COPY_LOG as i32, text);
                 }
-                ID_CLOSE_TO_TRAY => save_close_to_tray(close_to_tray(window)),
+                ID_CLOSE_TO_TRAY => save_setting(CLOSE_TO_TRAY, close_to_tray(window) as u32),
                 ID_OPEN => show(window),
                 ID_EXIT => {
                     let _ = DestroyWindow(window);
@@ -192,6 +201,13 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 _ => {}
             },
             SHOW_WINDOW => show(window),
+            // Test builds only: act on a tap without a headset.
+            #[cfg(feature = "fake-taps")]
+            FAKE_TAP => {
+                let mut bytes = [0; 64];
+                bytes[..7].copy_from_slice(&[0xcc, 0x22, 0x43, 0, 0, wparam.0 as u8, lparam.0 as u8]);
+                on_report(window, &bytes);
+            }
             WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => hide(window),
             WM_CLOSE => {
                 if close_to_tray(window) {
@@ -239,13 +255,30 @@ unsafe fn create(window: HWND) -> Result<()> {
     control(w!("STATIC"), w!(""), 0, ID_STATUS)?;
     control(w!("STATIC"), w!(""), 0, ID_DETAIL)?;
     control(w!("BUTTON"), w!("Mute"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_TOGGLE)?;
+    control(w!("COMBOBOX"), w!(""), WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32, ID_EARBUD)?;
+    for text in [w!("Either earbud"), w!("Left earbud"), w!("Right earbud"), w!("The tap I set up")] {
+        SendDlgItemMessageW(window, ID_EARBUD as i32, CB_ADDSTRING, WPARAM(0), LPARAM(text.0 as isize));
+    }
+    let trigger = load_trigger();
+    let choice = match load_setting(EARBUD) {
+        Some(number) => Choice::from_number(number),
+        // Versions 1.2 and 1.3 only had "Set up tap", so keep using what was learned there.
+        None if trigger.is_some() => Choice::Learned,
+        None => Choice::Either,
+    };
+    log::line(&format!("Learned tap: {}", trigger.as_ref().map_or("none".into(), Trigger::to_text)));
+    APP.with(|a| {
+        a.choice.set(choice);
+        a.trigger.replace(trigger);
+    });
+    SendDlgItemMessageW(window, ID_EARBUD as i32, CB_SETCURSEL, WPARAM(choice as usize), LPARAM(0));
     control(w!("BUTTON"), w!("Set up tap"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_SET_UP)?;
     control(w!("BUTTON"), w!("Copy log"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_COPY_LOG)?;
     control(
         w!("BUTTON"), w!("Keep running in the tray when I close this window"),
         WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, ID_CLOSE_TO_TRAY,
     )?;
-    let checked = if load_close_to_tray() { BST_CHECKED } else { BST_UNCHECKED };
+    let checked = if load_setting(CLOSE_TO_TRAY) == Some(1) { BST_CHECKED } else { BST_UNCHECKED };
     SendDlgItemMessageW(window, ID_CLOSE_TO_TRAY as i32, BM_SETCHECK, WPARAM(checked.0 as usize), LPARAM(0));
 
     let dpi = GetDpiForWindow(window);
@@ -259,10 +292,7 @@ unsafe fn create(window: HWND) -> Result<()> {
         Ok(names) => log::line(&format!("Mics: {}", names.join(", "))),
         Err(e) => log::line(&format!("Could not list mics: {e}")),
     }
-    if let Some(saved) = load_trigger() {
-        APP.with(|a| a.trigger.replace(saved));
-    }
-    log::line(&format!("Tap is set to {}", APP.with(|a| a.trigger.borrow().to_text())));
+    log::line(&format!("Earbud: {choice:?}"));
     log::watch_buttons(window);
     add_tray_icon(window);
     refresh(window);
@@ -330,12 +360,15 @@ fn release_mic() {
 
 /// Holds exactly the media keys that are needed now. Returns false if another program has one.
 unsafe fn hold_keys(window: HWND) -> bool {
-    let learning = APP.with(|a| a.learner.borrow().is_some());
-    let wanted = match APP.with(|a| a.trigger.borrow().clone()) {
-        _ if learning => tap::MEDIA_KEYS.to_vec(),
-        Trigger::Key(key) => vec![key],
-        Trigger::Report(_) => Vec::new(),
-    };
+    let wanted = APP.with(|a| {
+        if a.learner.borrow().is_some() {
+            return tap::MEDIA_KEYS.to_vec();
+        }
+        match &*a.trigger.borrow() {
+            Some(Trigger::Key(key)) if a.choice.get() == Choice::Learned => vec![*key],
+            _ => Vec::new(),
+        }
+    });
     APP.with(|a| {
         let mut held = a.keys.borrow_mut();
         held.retain(|key| {
@@ -361,9 +394,9 @@ unsafe fn refresh(window: HWND) {
         log::line(&format!("Tap set-up timed out, heard something from the headset: {heard}"));
         APP.with(|a| {
             a.notice.set(Some(if heard {
-                "Heard the headset, but no clear tap. Try again or send the log."
+                "Heard the headset, but no clear tap. Nothing was changed."
             } else {
-                "No tap reached this PC. Click Copy log and send it."
+                "No tap reached this PC. Nothing was changed."
             }))
         });
     }
@@ -381,23 +414,23 @@ unsafe fn refresh(window: HWND) {
         State::Muted(name) => ("Mic is muted", name.as_str(), "Unmute"),
         State::NoMic => ("No microphone found", "Connect the headset with its USB dongle.", "Mute"),
     };
+    let choice = APP.with(|a| a.choice.get());
     let learning = APP.with(|a| a.learner.borrow().is_some());
     let hint = if learning {
         "Listening: tap an earbud once, wait 2 seconds, tap again."
     } else if let Some(notice) = APP.with(|a| a.notice.get()) {
         notice
-    } else if has_keys {
-        "Tap an earbud once to mute or unmute."
-    } else {
+    } else if choice == Choice::Learned && APP.with(|a| a.trigger.borrow().is_none()) {
+        "Click Set up tap to choose your own tap."
+    } else if !has_keys {
         "Taps aren't working: another program is using that key."
+    } else {
+        choice.hint()
     };
     let detail = format!("{name}\n{hint}");
     let shown = format!("{status}{detail}");
     if APP.with(|a| a.shown.replace(shown.clone())) == shown {
         return;
-    }
-    if !has_keys {
-        log::line("Another program is holding a media key this app needs, will keep trying");
     }
     let set = |id: usize, text: &str| {
         let _ = SetDlgItemTextW(window, id as i32, &HSTRING::from(text));
@@ -415,6 +448,24 @@ unsafe fn refresh(window: HWND) {
 
 // ---- Tap ----
 
+unsafe fn choose_earbud(window: HWND) {
+    let number = SendDlgItemMessageW(window, ID_EARBUD as i32, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+    // Choosing from the list also cancels a set-up in progress.
+    APP.with(|a| {
+        a.learner.take();
+        a.notice.set(None);
+    });
+    use_choice(window, Choice::from_number(number as u32));
+}
+
+unsafe fn use_choice(window: HWND, choice: Choice) {
+    log::line(&format!("Earbud: {choice:?}"));
+    APP.with(|a| a.choice.set(choice));
+    save_setting(EARBUD, choice as u32);
+    SendDlgItemMessageW(window, ID_EARBUD as i32, CB_SETCURSEL, WPARAM(choice as usize), LPARAM(0));
+    refresh(window);
+}
+
 unsafe fn set_up_tap(window: HWND) {
     log::line("Tap set-up started");
     // Look again, in case the dongle was plugged in after the app started.
@@ -431,26 +482,38 @@ unsafe fn learned(window: HWND, trigger: Trigger) {
     save_trigger(&trigger);
     APP.with(|a| {
         a.learner.take();
-        a.trigger.replace(trigger);
-        a.notice.set(Some("Tap found. Tap once now to mute or unmute."));
+        a.trigger.replace(Some(trigger));
+        a.notice.set(Some("Tap found. Use it now to mute or unmute."));
         // The second tap of the set-up must not also mute.
         a.last_toggle.set(Some(Instant::now()));
     });
-    refresh(window);
+    use_choice(window, Choice::Learned);
 }
 
-unsafe fn headset_report(window: HWND, bytes: &[u8]) {
-    let found = APP.with(|a| a.learner.borrow_mut().as_mut().and_then(|l| l.report(bytes, Instant::now())));
-    if let Some(trigger) = found {
-        learned(window, trigger);
-    } else if APP.with(|a| a.learner.borrow().is_none() && matches!(&*a.trigger.borrow(), Trigger::Report(r) if r == bytes)) {
-        // One tap can send the same report more than once.
-        let now = Instant::now();
-        let recent = APP.with(|a| a.last_toggle.replace(Some(now)));
-        if recent.is_none_or(|last| now - last > Duration::from_millis(400)) {
-            log::line("Tap report matched");
-            toggle(window);
+unsafe fn on_report(window: HWND, bytes: &[u8]) {
+    let now = Instant::now();
+    if APP.with(|a| a.learner.borrow().is_some()) {
+        if let Some(trigger) = APP.with(|a| a.learner.borrow_mut().as_mut().and_then(|l| l.report(bytes, now))) {
+            learned(window, trigger);
         }
+        return;
+    }
+    let tap = Tap::from_report(bytes);
+    let choice = APP.with(|a| a.choice.get());
+    let wanted = match choice {
+        Choice::Learned => APP.with(|a| matches!(&*a.trigger.borrow(), Some(Trigger::Report(r)) if r == bytes)),
+        _ => tap.as_ref().is_some_and(|tap| choice.wants(tap)),
+    };
+    // Tapping both earbuds together sends two reports, which should count as one tap.
+    let recent = wanted && APP.with(|a| a.last_toggle.get()).is_some_and(|last| now - last < Duration::from_millis(400));
+    if wanted || tap.is_some() {
+        let what = tap.map_or("Learned tap".to_string(), |tap| format!("{:?} earbud, taps: {}", tap.earbud, tap.count));
+        let action = if recent { "too soon, ignored" } else if wanted { "toggling" } else { "not the chosen tap, ignored" };
+        log::line(&format!("{what} ({action})"));
+    }
+    if wanted && !recent {
+        APP.with(|a| a.last_toggle.set(Some(now)));
+        toggle(window);
     }
 }
 
@@ -520,31 +583,31 @@ unsafe fn tray_menu(window: HWND) {
     let _ = DestroyMenu(menu);
 }
 
-// ---- Setting ----
+// ---- Settings ----
 
 unsafe fn close_to_tray(window: HWND) -> bool {
     SendDlgItemMessageW(window, ID_CLOSE_TO_TRAY as i32, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == BST_CHECKED.0 as isize
 }
 
-unsafe fn load_close_to_tray() -> bool {
+/// Reads a saved number, or None if it was never saved.
+unsafe fn load_setting(name: PCWSTR) -> Option<u32> {
     let (mut value, mut size) = (0u32, 4u32);
     let read = RegGetValueW(
-        HKEY_CURRENT_USER, SETTINGS, CLOSE_TO_TRAY, RRF_RT_REG_DWORD, None,
+        HKEY_CURRENT_USER, SETTINGS, name, RRF_RT_REG_DWORD, None,
         Some(&mut value as *mut u32 as *mut _), Some(&mut size),
     );
-    read.is_ok() && value != 0
+    read.is_ok().then_some(value)
 }
 
-unsafe fn save_close_to_tray(on: bool) {
-    let value = on as u32;
-    let _ = RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS, CLOSE_TO_TRAY, REG_DWORD.0, Some(&value as *const u32 as *const _), 4);
+unsafe fn save_setting(name: PCWSTR, value: u32) {
+    let _ = RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS, name, REG_DWORD.0, Some(&value as *const u32 as *const _), 4);
 }
 
 unsafe fn load_trigger() -> Option<Trigger> {
     let mut text = [0u16; 2048];
     let mut size = size_of_val(&text) as u32;
     let read = RegGetValueW(
-        HKEY_CURRENT_USER, SETTINGS, TAP, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr() as *mut _), Some(&mut size),
+        HKEY_CURRENT_USER, SETTINGS, LEARNED_TAP, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr() as *mut _), Some(&mut size),
     );
     read.is_ok().then(|| String::from_utf16_lossy(&text))
         .and_then(|text| Trigger::from_text(text.trim_end_matches('\0')))
@@ -553,6 +616,6 @@ unsafe fn load_trigger() -> Option<Trigger> {
 unsafe fn save_trigger(trigger: &Trigger) {
     let text: Vec<u16> = trigger.to_text().encode_utf16().chain([0]).collect();
     let _ = RegSetKeyValueW(
-        HKEY_CURRENT_USER, SETTINGS, TAP, REG_SZ.0, Some(text.as_ptr() as *const _), (text.len() * 2) as u32,
+        HKEY_CURRENT_USER, SETTINGS, LEARNED_TAP, REG_SZ.0, Some(text.as_ptr() as *const _), (text.len() * 2) as u32,
     );
 }

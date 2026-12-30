@@ -15,7 +15,9 @@ use windows::Win32::UI::Input::*;
 
 const MAX_LINES: usize = 1000;
 const CETRA: &str = "VID_0B05&PID_1CAC";
-/// Media controls, telephony headset, telephony phone: (usage page, usage).
+/// The Cetra's private channel, where it reports taps: (usage page, usage).
+const TAP_CHANNEL: (u16, u16) = (0xff00, 0x01);
+/// Media controls, telephony headset, telephony phone.
 const BUTTONS: [(u16, u16); 3] = [(0x0c, 0x01), (0x0b, 0x05), (0x0b, 0x01)];
 const CF_UNICODETEXT: u32 = 13;
 
@@ -87,7 +89,9 @@ pub fn copy(window: HWND) -> Result<()> {
 /// Asks Windows for reports from media and headset buttons, and from every channel the Cetra has.
 /// Keyboards and mice are never included. Safe to call again after a device is plugged in.
 pub fn watch_buttons(window: HWND) {
-    let mut wanted = BUTTONS.to_vec();
+    // Always included, so that a dongle plugged in later still works.
+    let mut wanted = vec![TAP_CHANNEL];
+    wanted.extend(BUTTONS);
     let channels = cetra_channels();
     if channels.is_empty() {
         line("Cetra: not found (is the dongle plugged in?)");

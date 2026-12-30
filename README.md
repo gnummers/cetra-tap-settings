@@ -10,23 +10,21 @@ Mutes and unmutes your mic with one tap on an earbud.
 
 Gear Link does not offer mic mute as a custom tap, and the headset refuses the setting when it is sent directly. This app works on the PC instead. The Cetra tells the PC about each tap on its own channel, and the app mutes the mic when it sees yours.
 
-To set it up:
+Connect with the USB dongle, run the app, and pick from the list which tap mutes:
 
-1. Connect with the USB dongle and run the app.
-2. Click **Set up tap**, tap one earbud once, wait two seconds, then tap it once again.
-3. When it says **Tap found**, one tap on that earbud mutes and unmutes.
+- **Either earbud**, **Left earbud** or **Right earbud:** one tap mutes, and another unmutes. No set-up needed.
+- **The tap I set up:** a tap of your own, such as a double tap. Click **Set up tap**, do the tap, wait two seconds, then do it again.
 
 Good to know:
 
-- One earbud works at a time. To switch, click **Set up tap** again and use the other one.
+- The headset still does whatever that tap is set to in Gear Link.
 - Minimizing sends it to the tray. A checkbox makes the close button do the same.
-- Until you set up a tap, Play/Pause on your keyboard mutes the mic.
 - A low beep means muted and a high beep means live. They play in the Cetra, or on the default output if it isn't connected.
 - Exiting unmutes the mic if the app muted it.
 - The app is not signed, so Windows may show a warning.
 - It uses the Cetra's mic if it finds one, otherwise the default communications mic.
 
-**Status:** single-tap mute works on a real Cetra Open Wireless (version 1.3.0, one headset tested).
+**Status:** single-tap mute works on a real Cetra Open Wireless using **Set up tap** (version 1.3.0, one headset tested). The Left, Right and Either choices are new in 1.4.0 and based on that headset's log. Left and Right might be the wrong way round. If they are, please open an issue.
 
 If it doesn't work, click **Copy log** and include the log in an issue. The log lists your microphone names, Windows build number and what the headset and media buttons send. It does not record typing.
 
