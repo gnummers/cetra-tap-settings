@@ -1,6 +1,6 @@
 [package]
 name = "cetra-tap-mute"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Turns the Play/Pause key (one earbud tap) into a mic mute toggle"
 

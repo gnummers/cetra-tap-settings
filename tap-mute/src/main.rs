@@ -1,13 +1,17 @@
 //! Cetra Tap Mute: turns the Play/Pause media key (one tap on the earbud) into a mic mute toggle.
-//! Uses RegisterHotKey for that single key, so it never sees any other key press.
+//! Uses RegisterHotKey for media keys only, so it never sees typing. "Set up tap" can learn a
+//! different media key, or a report the headset sends that Windows doesn't turn into a key.
 #![windows_subsystem = "windows"]
 
 mod log;
 mod mic;
+mod tap;
 
 use mic::Mic;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
+use std::time::{Duration, Instant};
+use tap::{Learner, Trigger};
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -27,6 +31,7 @@ const TITLE: PCWSTR = w!("Cetra Tap Mute");
 const CLASS: PCWSTR = w!("CetraTapMuteWindow");
 const SETTINGS: PCWSTR = w!("Software\\CetraTapMute");
 const CLOSE_TO_TRAY: PCWSTR = w!("CloseToTray");
+const TAP: PCWSTR = w!("Tap");
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const SHOW_WINDOW: u32 = WM_APP + 2;
@@ -38,6 +43,7 @@ const ID_CLOSE_TO_TRAY: usize = 101;
 const ID_OPEN: usize = 102;
 const ID_EXIT: usize = 103;
 const ID_COPY_LOG: usize = 104;
+const ID_SET_UP: usize = 105;
 
 const ICON_APP: usize = 1;
 const ICON_LIVE: usize = 2;
@@ -45,15 +51,16 @@ const ICON_MUTED: usize = 3;
 
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 const WIDTH: i32 = 420;
-const HEIGHT: i32 = 216;
+const HEIGHT: i32 = 264;
 
 /// Control id, then x, y, width and height at 100% scaling.
-const LAYOUT: [(usize, i32, i32, i32, i32); 5] = [
+const LAYOUT: [(usize, i32, i32, i32, i32); 6] = [
     (ID_STATUS, 20, 16, 380, 36),
     (ID_DETAIL, 20, 56, 380, 44),
-    (ID_TOGGLE, 20, 112, 250, 40),
-    (ID_COPY_LOG, 280, 112, 120, 40),
-    (ID_CLOSE_TO_TRAY, 20, 170, 380, 26),
+    (ID_TOGGLE, 20, 112, 380, 40),
+    (ID_SET_UP, 20, 162, 185, 36),
+    (ID_COPY_LOG, 215, 162, 185, 36),
+    (ID_CLOSE_TO_TRAY, 20, 218, 380, 26),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +74,13 @@ struct App {
     state: RefCell<Option<State>>,
     /// Set while this app is the one that muted the mic, so that closing it can unmute.
     muted_by_us: RefCell<Option<Mic>>,
-    has_key: Cell<bool>,
+    trigger: RefCell<Trigger>,
+    learner: RefCell<Option<Learner>>,
+    /// The result of the last tap set-up, shown until the mic state changes.
+    notice: Cell<Option<&'static str>>,
+    keys: RefCell<Vec<u32>>,
+    last_toggle: Cell<Option<Instant>>,
+    shown: RefCell<String>,
     told_about_tray: Cell<bool>,
     taskbar_created: Cell<u32>,
     fonts: Cell<[HFONT; 2]>,
@@ -77,7 +90,12 @@ thread_local! {
     static APP: App = App {
         state: RefCell::new(None),
         muted_by_us: RefCell::new(None),
-        has_key: Cell::new(false),
+        trigger: RefCell::new(Trigger::Key(tap::PLAY_PAUSE)),
+        learner: RefCell::new(None),
+        notice: Cell::new(None),
+        keys: RefCell::new(Vec::new()),
+        last_toggle: Cell::new(None),
+        shown: RefCell::new(String::new()),
         told_about_tray: Cell::new(false),
         taskbar_created: Cell::new(0),
         fonts: Cell::new([HFONT::default(); 2]),
@@ -133,11 +151,18 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 }
             }
             WM_HOTKEY => {
-                log::line("Play/Pause key received");
-                toggle(window);
+                let key = wparam.0 as u32;
+                log::line(&format!("Media key {key:02x} received"));
+                if APP.with(|a| a.learner.borrow().is_some()) {
+                    learned(window, Trigger::Key(key));
+                } else {
+                    toggle(window);
+                }
             }
             WM_INPUT => {
-                log::button_report(HRAWINPUT(lparam.0 as *mut _));
+                if let Some(bytes) = log::button_report(HRAWINPUT(lparam.0 as *mut _)) {
+                    headset_report(window, &bytes);
+                }
                 return DefWindowProcW(window, message, wparam, lparam);
             }
             WM_TIMER => refresh(window),
@@ -146,8 +171,8 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                     log::line("Mute button or menu clicked");
                     toggle(window);
                 }
+                ID_SET_UP => set_up_tap(window),
                 ID_COPY_LOG => {
-                    log::list_asus_devices();
                     let text = match log::copy(window) {
                         Ok(()) => w!("Log copied"),
                         Err(_) => w!("Copy failed"),
@@ -192,7 +217,6 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             WM_ENDSESSION if wparam.0 != 0 => release_mic(),
             WM_DESTROY => {
                 log::line("Closing");
-                let _ = UnregisterHotKey(Some(window), 1);
                 let _ = Shell_NotifyIconW(NIM_DELETE, &tray_data(window));
                 release_mic();
                 PostQuitMessage(0);
@@ -215,6 +239,7 @@ unsafe fn create(window: HWND) -> Result<()> {
     control(w!("STATIC"), w!(""), 0, ID_STATUS)?;
     control(w!("STATIC"), w!(""), 0, ID_DETAIL)?;
     control(w!("BUTTON"), w!("Mute"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_TOGGLE)?;
+    control(w!("BUTTON"), w!("Set up tap"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_SET_UP)?;
     control(w!("BUTTON"), w!("Copy log"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_COPY_LOG)?;
     control(
         w!("BUTTON"), w!("Keep running in the tray when I close this window"),
@@ -234,7 +259,10 @@ unsafe fn create(window: HWND) -> Result<()> {
         Ok(names) => log::line(&format!("Mics: {}", names.join(", "))),
         Err(e) => log::line(&format!("Could not list mics: {e}")),
     }
-    log::list_asus_devices();
+    if let Some(saved) = load_trigger() {
+        APP.with(|a| a.trigger.replace(saved));
+    }
+    log::line(&format!("Tap is set to {}", APP.with(|a| a.trigger.borrow().to_text())));
     log::watch_buttons(window);
     add_tray_icon(window);
     refresh(window);
@@ -305,53 +333,130 @@ fn release_mic() {
     }
 }
 
-unsafe fn refresh(window: HWND) {
-    // Keep trying for the key, in case another program had it when this one started.
-    let had_key = APP.with(|a| a.has_key.get());
-    let first_try = APP.with(|a| a.state.borrow().is_none());
-    let mut has_key = had_key;
-    if !had_key {
-        match RegisterHotKey(Some(window), 1, MOD_NOREPEAT, VK_MEDIA_PLAY_PAUSE.0 as u32) {
-            Ok(()) => {
-                has_key = true;
-                log::line("Got the Play/Pause key");
+/// Holds exactly the media keys that are needed now. Returns false if another program has one.
+unsafe fn hold_keys(window: HWND) -> bool {
+    let learning = APP.with(|a| a.learner.borrow().is_some());
+    let wanted = match APP.with(|a| a.trigger.borrow().clone()) {
+        _ if learning => tap::MEDIA_KEYS.to_vec(),
+        Trigger::Key(key) => vec![key],
+        Trigger::Report(_) => Vec::new(),
+    };
+    APP.with(|a| {
+        let mut held = a.keys.borrow_mut();
+        held.retain(|key| {
+            let keep = wanted.contains(key);
+            if !keep {
+                let _ = UnregisterHotKey(Some(window), *key as i32);
             }
-            Err(e) if first_try => log::line(&format!("Could not get the Play/Pause key, will keep trying: {e}")),
-            Err(_) => {}
+            keep
+        });
+        for key in &wanted {
+            if !held.contains(key) && RegisterHotKey(Some(window), *key as i32, MOD_NOREPEAT, *key).is_ok() {
+                held.push(*key);
+                log::line(&format!("Got media key {key:02x}"));
+            }
         }
-    }
-    APP.with(|a| a.has_key.set(has_key));
+        held.len() == wanted.len()
+    })
+}
 
+unsafe fn refresh(window: HWND) {
+    if APP.with(|a| a.learner.borrow().as_ref().is_some_and(|l| l.started.elapsed() > Learner::TIME)) {
+        let heard = APP.with(|a| a.learner.take()).is_some_and(|l| l.heard_anything());
+        log::line(&format!("Tap set-up timed out, heard something from the headset: {heard}"));
+        APP.with(|a| {
+            a.notice.set(Some(if heard {
+                "Heard the headset, but no clear tap. Try again or send the log."
+            } else {
+                "No tap reached this PC. Click Copy log and send it."
+            }))
+        });
+    }
+    let has_keys = hold_keys(window);
     let state = Mic::find()
         .and_then(|mic| Ok(if mic.muted()? { State::Muted(mic.name) } else { State::Live(mic.name) }))
         .unwrap_or(State::NoMic);
     let before = APP.with(|a| a.state.replace(Some(state.clone())));
-    if before.as_ref() == Some(&state) && had_key == has_key {
-        return;
+    if before.as_ref() != Some(&state) {
+        log::line(&format!("Mic state: {state:?}"));
     }
-    log::line(&format!("Mic state: {state:?}"));
 
     let (status, name, button) = match &state {
         State::Live(name) => ("Mic is live", name.as_str(), "Mute"),
         State::Muted(name) => ("Mic is muted", name.as_str(), "Unmute"),
         State::NoMic => ("No microphone found", "Connect the headset with its USB dongle.", "Mute"),
     };
-    let hint = if has_key {
+    let learning = APP.with(|a| a.learner.borrow().is_some());
+    let hint = if learning {
+        "Listening: tap an earbud once, wait 2 seconds, tap again."
+    } else if let Some(notice) = APP.with(|a| a.notice.get()) {
+        notice
+    } else if has_keys {
         "Tap an earbud once to mute or unmute."
     } else {
-        "Taps aren't working: another program is using Play/Pause."
+        "Taps aren't working: another program is using that key."
     };
+    let detail = format!("{name}\n{hint}");
+    let shown = format!("{status}{detail}");
+    if APP.with(|a| a.shown.replace(shown.clone())) == shown {
+        return;
+    }
+    if !has_keys {
+        log::line("Another program is holding a media key this app needs, will keep trying");
+    }
     let set = |id: usize, text: &str| {
         let _ = SetDlgItemTextW(window, id as i32, &HSTRING::from(text));
     };
     set(ID_STATUS, status);
-    set(ID_DETAIL, &format!("{name}\n{hint}"));
+    set(ID_DETAIL, &detail);
     set(ID_TOGGLE, button);
+    set(ID_SET_UP, if learning { "Listening..." } else { "Set up tap" });
     if let Ok(control) = GetDlgItem(Some(window), ID_TOGGLE as i32) {
         let _ = EnableWindow(control, state != State::NoMic);
     }
     let _ = InvalidateRect(Some(window), None, true);
     let _ = Shell_NotifyIconW(NIM_MODIFY, &tray_data(window));
+}
+
+// ---- Tap ----
+
+unsafe fn set_up_tap(window: HWND) {
+    log::line("Tap set-up started");
+    // Look again, in case the dongle was plugged in after the app started.
+    log::watch_buttons(window);
+    APP.with(|a| {
+        a.notice.set(None);
+        a.learner.replace(Some(Learner::new(Instant::now())));
+    });
+    refresh(window);
+}
+
+unsafe fn learned(window: HWND, trigger: Trigger) {
+    log::line(&format!("Tap learned: {}", trigger.to_text()));
+    save_trigger(&trigger);
+    APP.with(|a| {
+        a.learner.take();
+        a.trigger.replace(trigger);
+        a.notice.set(Some("Tap found. Tap once now to mute or unmute."));
+        // The second tap of the set-up must not also mute.
+        a.last_toggle.set(Some(Instant::now()));
+    });
+    refresh(window);
+}
+
+unsafe fn headset_report(window: HWND, bytes: &[u8]) {
+    let found = APP.with(|a| a.learner.borrow_mut().as_mut().and_then(|l| l.report(bytes, Instant::now())));
+    if let Some(trigger) = found {
+        learned(window, trigger);
+    } else if APP.with(|a| a.learner.borrow().is_none() && matches!(&*a.trigger.borrow(), Trigger::Report(r) if r == bytes)) {
+        // One tap can send the same report more than once.
+        let now = Instant::now();
+        let recent = APP.with(|a| a.last_toggle.replace(Some(now)));
+        if recent.is_none_or(|last| now - last > Duration::from_millis(400)) {
+            log::line("Tap report matched");
+            toggle(window);
+        }
+    }
 }
 
 // ---- Window and tray ----
@@ -438,4 +543,21 @@ unsafe fn load_close_to_tray() -> bool {
 unsafe fn save_close_to_tray(on: bool) {
     let value = on as u32;
     let _ = RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS, CLOSE_TO_TRAY, REG_DWORD.0, Some(&value as *const u32 as *const _), 4);
+}
+
+unsafe fn load_trigger() -> Option<Trigger> {
+    let mut text = [0u16; 2048];
+    let mut size = size_of_val(&text) as u32;
+    let read = RegGetValueW(
+        HKEY_CURRENT_USER, SETTINGS, TAP, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr() as *mut _), Some(&mut size),
+    );
+    read.is_ok().then(|| String::from_utf16_lossy(&text))
+        .and_then(|text| Trigger::from_text(text.trim_end_matches('\0')))
+}
+
+unsafe fn save_trigger(trigger: &Trigger) {
+    let text: Vec<u16> = trigger.to_text().encode_utf16().chain([0]).collect();
+    let _ = RegSetKeyValueW(
+        HKEY_CURRENT_USER, SETTINGS, TAP, REG_SZ.0, Some(text.as_ptr() as *const _), (text.len() * 2) as u32,
+    );
 }

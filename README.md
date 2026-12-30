@@ -17,9 +17,11 @@ Gear Link does not offer mic mute as a custom tap, and the headset refuses the s
 - The app is not signed, so Windows may show a warning.
 - It uses the Cetra's mic if it finds one, otherwise the default communications mic.
 
-**Status:** tested with simulated Play/Pause presses, not yet confirmed with a real earbud tap.
+**Status:** the mute button works on a real Cetra Open Wireless. Muting with an earbud tap is not confirmed yet: in the first real test, no tap reached the app.
 
-If it doesn't work, tap once, click **Copy log** and include the log in an issue. The log lists your microphone names, Windows build number and media button presses. It does not record typing.
+If a tap does nothing, click **Set up tap**, tap an earbud once, wait two seconds and tap again. The app listens to every channel the headset has and learns what your tap sends.
+
+If that doesn't work either, click **Copy log** and include the log in an issue. The log lists your microphone names, Windows build number and what the headset and media buttons send. It does not record typing.
 
 To build it, install Rust and run `cargo build --release` in `tap-mute`.
 
