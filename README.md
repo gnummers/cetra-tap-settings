@@ -8,21 +8,27 @@ Mutes and unmutes your mic with one tap on an earbud.
 
 **[Download CetraTapMute.exe](https://github.com/gnummers/cetra-tap-settings/releases/latest/download/CetraTapMute.exe)**
 
-Gear Link does not offer mic mute as a custom tap, and the headset refuses the setting when it is sent directly. This app works on the PC instead: one tap normally sends Play/Pause, and the app turns that into a mic mute.
+Gear Link does not offer mic mute as a custom tap, and the headset refuses the setting when it is sent directly. This app works on the PC instead. The Cetra tells the PC about each tap on its own channel, and the app mutes the mic when it sees yours.
 
-- Connect with the USB dongle and leave **Tap once** set to **Play/Pause**.
+To set it up:
+
+1. Connect with the USB dongle and run the app.
+2. Click **Set up tap**, tap one earbud once, wait two seconds, then tap it once again.
+3. When it says **Tap found**, one tap on that earbud mutes and unmutes.
+
+Good to know:
+
+- One earbud works at a time. To switch, click **Set up tap** again and use the other one.
 - Minimizing sends it to the tray. A checkbox makes the close button do the same.
-- While it runs, Play/Pause on your keyboard mutes the mic too.
+- Until you set up a tap, Play/Pause on your keyboard mutes the mic.
 - A low beep means muted and a high beep means live. They play in the Cetra, or on the default output if it isn't connected.
 - Exiting unmutes the mic if the app muted it.
 - The app is not signed, so Windows may show a warning.
 - It uses the Cetra's mic if it finds one, otherwise the default communications mic.
 
-**Status:** the mute button works on a real Cetra Open Wireless. Muting with an earbud tap is not confirmed yet: in the first real test, no tap reached the app.
+**Status:** single-tap mute works on a real Cetra Open Wireless (version 1.3.0, one headset tested).
 
-If a tap does nothing, click **Set up tap**, tap an earbud once, wait two seconds and tap again. The app listens to every channel the headset has and learns what your tap sends.
-
-If that doesn't work either, click **Copy log** and include the log in an issue. The log lists your microphone names, Windows build number and what the headset and media buttons send. It does not record typing.
+If it doesn't work, click **Copy log** and include the log in an issue. The log lists your microphone names, Windows build number and what the headset and media buttons send. It does not record typing.
 
 To build it, install Rust and run `cargo build --release` in `tap-mute`.
 
