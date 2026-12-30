@@ -53,7 +53,7 @@ impl Mic {
     }
 }
 
-fn name_of(device: &IMMDevice) -> Result<String> {
+pub fn name_of(device: &IMMDevice) -> Result<String> {
     unsafe {
         let value = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?;
         Ok(value.to_string())

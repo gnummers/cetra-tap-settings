@@ -1,6 +1,6 @@
 [package]
 name = "cetra-tap-mute"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 description = "Turns the Play/Pause key (one earbud tap) into a mic mute toggle"
 
@@ -20,7 +20,6 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
-    "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Registry",

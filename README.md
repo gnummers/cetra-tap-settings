@@ -13,6 +13,7 @@ Gear Link does not offer mic mute as a custom tap, and the headset refuses the s
 - Connect with the USB dongle and leave **Tap once** set to **Play/Pause**.
 - Minimizing sends it to the tray. A checkbox makes the close button do the same.
 - While it runs, Play/Pause on your keyboard mutes the mic too.
+- A low beep means muted and a high beep means live. They play in the Cetra, or on the default output if it isn't connected.
 - Exiting unmutes the mic if the app muted it.
 - The app is not signed, so Windows may show a warning.
 - It uses the Cetra's mic if it finds one, otherwise the default communications mic.

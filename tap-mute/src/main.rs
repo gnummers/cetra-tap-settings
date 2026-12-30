@@ -5,6 +5,7 @@
 
 mod log;
 mod mic;
+mod sound;
 mod tap;
 
 use mic::Mic;
@@ -16,7 +17,6 @@ use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Diagnostics::Debug::Beep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -315,12 +315,7 @@ unsafe fn toggle(window: HWND) {
         Ok(mute)
     });
     match changed {
-        // Low beep: muted. High beep: live.
-        Ok(mute) => {
-            std::thread::spawn(move || {
-                let _ = Beep(if mute { 400 } else { 900 }, 150);
-            });
-        }
+        Ok(mute) => sound::beep(mute),
         Err(e) => log::line(&format!("Could not change the mic: {e}")),
     }
     refresh(window);
