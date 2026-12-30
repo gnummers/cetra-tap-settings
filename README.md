@@ -40,3 +40,7 @@ Changes what each tap does, without Gear Link. Open it in Chrome or Edge on a co
 https://gnummers.github.io/cetra-tap-settings/
 
 It can also try to set mic mute as a tap. The one headset tried so far refused it, and the page keeps the earlier setting when that happens.
+
+## License
+
+[GNU General Public License v3](LICENSE).
