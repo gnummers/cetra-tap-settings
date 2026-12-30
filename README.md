@@ -18,6 +18,7 @@ Connect with the USB dongle, run the app, and pick from the list which tap mutes
 Good to know:
 
 - The headset still does whatever that tap is set to in Gear Link.
+- Tick **Start with Windows** to have it start in the tray when you sign in. If you move the .exe, open it once from its new place.
 - Minimizing sends it to the tray. A checkbox makes the close button do the same.
 - A low beep means muted and a high beep means live. They play in the Cetra, or on the default output if it isn't connected.
 - Exiting unmutes the mic if the app muted it.
@@ -27,6 +28,8 @@ Good to know:
 **Status:** single-tap mute works on a real Cetra Open Wireless using **Set up tap** (version 1.3.0, one headset tested). The Left, Right and Either choices are new in 1.4.0 and based on that headset's log. Left and Right might be the wrong way round. If they are, please open an issue.
 
 If it doesn't work, click **Copy log** and include the log in an issue. The log lists your microphone names, Windows build number and what the headset and media buttons send. It does not record typing.
+
+Thank you to Blight for his help testing and his ideas.
 
 To build it, install Rust and run `cargo build --release` in `tap-mute`.
 

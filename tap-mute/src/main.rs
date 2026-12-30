@@ -31,6 +31,11 @@ const SETTINGS: PCWSTR = w!("Software\\CetraTapMute");
 const CLOSE_TO_TRAY: PCWSTR = w!("CloseToTray");
 const EARBUD: PCWSTR = w!("Earbud");
 const LEARNED_TAP: PCWSTR = w!("Tap");
+/// Windows runs everything listed here when the user signs in.
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_NAME: PCWSTR = w!("CetraTapMute");
+/// Start hidden in the tray.
+const TRAY_OPTION: &str = "--tray";
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const SHOW_WINDOW: u32 = WM_APP + 2;
@@ -46,6 +51,8 @@ const ID_EXIT: usize = 103;
 const ID_COPY_LOG: usize = 104;
 const ID_EARBUD: usize = 105;
 const ID_SET_UP: usize = 106;
+const ID_START_WITH_WINDOWS: usize = 107;
+const ID_ABOUT: usize = 108;
 
 const ICON_APP: usize = 1;
 const ICON_LIVE: usize = 2;
@@ -53,10 +60,10 @@ const ICON_MUTED: usize = 3;
 
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 const WIDTH: i32 = 420;
-const HEIGHT: i32 = 264;
+const HEIGHT: i32 = 292;
 
 /// Control id, then x, y, width and height at 100% scaling.
-const LAYOUT: [(usize, i32, i32, i32, i32); 7] = [
+const LAYOUT: [(usize, i32, i32, i32, i32); 8] = [
     (ID_STATUS, 20, 16, 380, 36),
     (ID_DETAIL, 20, 56, 380, 44),
     (ID_TOGGLE, 20, 112, 250, 40),
@@ -64,7 +71,8 @@ const LAYOUT: [(usize, i32, i32, i32, i32); 7] = [
     (ID_EARBUD, 20, 168, 250, 180),
     (ID_SET_UP, 280, 164, 120, 36),
     (ID_COPY_LOG, 280, 112, 120, 40),
-    (ID_CLOSE_TO_TRAY, 20, 218, 380, 26),
+    (ID_START_WITH_WINDOWS, 20, 216, 380, 26),
+    (ID_CLOSE_TO_TRAY, 20, 246, 380, 26),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,9 +120,10 @@ thread_local! {
 
 fn main() -> Result<()> {
     unsafe {
+        let in_tray = std::env::args().any(|a| a == TRAY_OPTION);
         let _single = CreateMutexW(None, true, w!("CetraTapMute"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(running) = FindWindowW(CLASS, None) {
+            if let (false, Ok(running)) = (in_tray, FindWindowW(CLASS, None)) {
                 let _ = SetForegroundWindow(running);
                 let _ = PostMessageW(Some(running), SHOW_WINDOW, WPARAM(0), LPARAM(0));
             }
@@ -133,11 +142,17 @@ fn main() -> Result<()> {
             lpszClassName: CLASS,
             ..Default::default()
         });
+        let help = CreatePopupMenu()?;
+        AppendMenuW(help, MF_STRING, ID_ABOUT, w!("&About"))?;
+        let menu = CreateMenu()?;
+        AppendMenuW(menu, MF_POPUP, help.0 as usize, w!("&Help"))?;
         let window = CreateWindowExW(
             WINDOW_EX_STYLE(0), CLASS, TITLE, STYLE, CW_USEDEFAULT, CW_USEDEFAULT, WIDTH, HEIGHT,
-            None, None, Some(instance), None,
+            None, Some(menu), Some(instance), None,
         )?;
-        let _ = ShowWindow(window, SW_SHOWNORMAL);
+        if !in_tray {
+            let _ = ShowWindow(window, SW_SHOWNORMAL);
+        }
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -189,6 +204,11 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                     let _ = SetDlgItemTextW(window, ID_COPY_LOG as i32, text);
                 }
                 ID_CLOSE_TO_TRAY => save_setting(CLOSE_TO_TRAY, close_to_tray(window) as u32),
+                ID_START_WITH_WINDOWS => {
+                    set_start_with_windows(is_checked(window, ID_START_WITH_WINDOWS));
+                    check(window, ID_START_WITH_WINDOWS, starts_with_windows());
+                }
+                ID_ABOUT => about(window),
                 ID_OPEN => show(window),
                 ID_EXIT => {
                     let _ = DestroyWindow(window);
@@ -274,16 +294,22 @@ unsafe fn create(window: HWND) -> Result<()> {
     SendDlgItemMessageW(window, ID_EARBUD as i32, CB_SETCURSEL, WPARAM(choice as usize), LPARAM(0));
     control(w!("BUTTON"), w!("Set up tap"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_SET_UP)?;
     control(w!("BUTTON"), w!("Copy log"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_COPY_LOG)?;
+    control(w!("BUTTON"), w!("Start with Windows"), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, ID_START_WITH_WINDOWS)?;
     control(
         w!("BUTTON"), w!("Keep running in the tray when I close this window"),
         WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, ID_CLOSE_TO_TRAY,
     )?;
-    let checked = if load_setting(CLOSE_TO_TRAY) == Some(1) { BST_CHECKED } else { BST_UNCHECKED };
-    SendDlgItemMessageW(window, ID_CLOSE_TO_TRAY as i32, BM_SETCHECK, WPARAM(checked.0 as usize), LPARAM(0));
+    check(window, ID_CLOSE_TO_TRAY, load_setting(CLOSE_TO_TRAY) == Some(1));
+    let start = starts_with_windows();
+    if start {
+        // Write it again, in case the .exe was moved or replaced since.
+        set_start_with_windows(true);
+    }
+    check(window, ID_START_WITH_WINDOWS, start);
 
     let dpi = GetDpiForWindow(window);
     let mut r = RECT { right: scale(WIDTH, dpi), bottom: scale(HEIGHT, dpi), ..Default::default() };
-    AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), dpi)?;
+    AdjustWindowRectExForDpi(&mut r, STYLE, true, WINDOW_EX_STYLE(0), dpi)?;
     SetWindowPos(window, None, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER)?;
     layout(window);
 
@@ -524,6 +550,26 @@ unsafe fn show(window: HWND) {
     let _ = SetForegroundWindow(window);
 }
 
+unsafe fn about(window: HWND) {
+    let text = HSTRING::from(concat!(
+        "Cetra Tap Mute ", env!("CARGO_PKG_VERSION"), "\n\n",
+        "Mutes your mic with one tap on a ROG Cetra Open Wireless earbud.\n\n",
+        "Thank you to Blight for his help testing and his ideas!\n\n",
+        "https://github.com/gnummers/cetra-tap-settings\n",
+        "Unofficial, not made by or connected with ASUS.",
+    ));
+    let _ = MessageBoxIndirectW(&MSGBOXPARAMSW {
+        cbSize: size_of::<MSGBOXPARAMSW>() as u32,
+        hwndOwner: window,
+        hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+        lpszText: PCWSTR(text.as_ptr()),
+        lpszCaption: w!("About Cetra Tap Mute"),
+        dwStyle: MB_OK | MB_USERICON,
+        lpszIcon: PCWSTR(ICON_APP as *const u16),
+        ..Default::default()
+    });
+}
+
 unsafe fn hide(window: HWND) {
     let _ = ShowWindow(window, SW_HIDE);
     if !APP.with(|a| a.told_about_tray.replace(true)) {
@@ -585,8 +631,35 @@ unsafe fn tray_menu(window: HWND) {
 
 // ---- Settings ----
 
+unsafe fn is_checked(window: HWND, id: usize) -> bool {
+    SendDlgItemMessageW(window, id as i32, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == BST_CHECKED.0 as isize
+}
+
+unsafe fn check(window: HWND, id: usize, on: bool) {
+    let state = if on { BST_CHECKED } else { BST_UNCHECKED };
+    SendDlgItemMessageW(window, id as i32, BM_SETCHECK, WPARAM(state.0 as usize), LPARAM(0));
+}
+
 unsafe fn close_to_tray(window: HWND) -> bool {
-    SendDlgItemMessageW(window, ID_CLOSE_TO_TRAY as i32, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == BST_CHECKED.0 as isize
+    is_checked(window, ID_CLOSE_TO_TRAY)
+}
+
+unsafe fn starts_with_windows() -> bool {
+    RegGetValueW(HKEY_CURRENT_USER, RUN, RUN_NAME, RRF_RT_REG_SZ, None, None, None).is_ok()
+}
+
+unsafe fn set_start_with_windows(on: bool) {
+    let result = if on {
+        let Ok(program) = std::env::current_exe() else { return };
+        let command = format!("\"{}\" {TRAY_OPTION}", program.display());
+        let text: Vec<u16> = command.encode_utf16().chain([0]).collect();
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER, RUN, RUN_NAME, REG_SZ.0, Some(text.as_ptr() as *const _), (text.len() * 2) as u32,
+        )
+    } else {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, RUN_NAME)
+    };
+    log::line(&format!("Start with Windows: {on}, saved: {}", result.is_ok()));
 }
 
 /// Reads a saved number, or None if it was never saved.
