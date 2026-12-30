@@ -1,0 +1,441 @@
+//! Cetra Tap Mute: turns the Play/Pause media key (one tap on the earbud) into a mic mute toggle.
+//! Uses RegisterHotKey for that single key, so it never sees any other key press.
+#![windows_subsystem = "windows"]
+
+mod log;
+mod mic;
+
+use mic::Mic;
+use std::cell::{Cell, RefCell};
+use std::mem::size_of;
+use windows::core::{w, Result, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Diagnostics::Debug::Beep;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::HRAWINPUT;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const TITLE: PCWSTR = w!("Cetra Tap Mute");
+const CLASS: PCWSTR = w!("CetraTapMuteWindow");
+const SETTINGS: PCWSTR = w!("Software\\CetraTapMute");
+const CLOSE_TO_TRAY: PCWSTR = w!("CloseToTray");
+
+const TRAY_EVENT: u32 = WM_APP + 1;
+const SHOW_WINDOW: u32 = WM_APP + 2;
+
+const ID_STATUS: usize = 10;
+const ID_DETAIL: usize = 11;
+const ID_TOGGLE: usize = 100;
+const ID_CLOSE_TO_TRAY: usize = 101;
+const ID_OPEN: usize = 102;
+const ID_EXIT: usize = 103;
+const ID_COPY_LOG: usize = 104;
+
+const ICON_APP: usize = 1;
+const ICON_LIVE: usize = 2;
+const ICON_MUTED: usize = 3;
+
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
+const WIDTH: i32 = 420;
+const HEIGHT: i32 = 216;
+
+/// Control id, then x, y, width and height at 100% scaling.
+const LAYOUT: [(usize, i32, i32, i32, i32); 5] = [
+    (ID_STATUS, 20, 16, 380, 36),
+    (ID_DETAIL, 20, 56, 380, 44),
+    (ID_TOGGLE, 20, 112, 250, 40),
+    (ID_COPY_LOG, 280, 112, 120, 40),
+    (ID_CLOSE_TO_TRAY, 20, 170, 380, 26),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum State {
+    Live(String),
+    Muted(String),
+    NoMic,
+}
+
+struct App {
+    state: RefCell<Option<State>>,
+    /// Set while this app is the one that muted the mic, so that closing it can unmute.
+    muted_by_us: RefCell<Option<Mic>>,
+    has_key: Cell<bool>,
+    told_about_tray: Cell<bool>,
+    taskbar_created: Cell<u32>,
+    fonts: Cell<[HFONT; 2]>,
+}
+
+thread_local! {
+    static APP: App = App {
+        state: RefCell::new(None),
+        muted_by_us: RefCell::new(None),
+        has_key: Cell::new(false),
+        told_about_tray: Cell::new(false),
+        taskbar_created: Cell::new(0),
+        fonts: Cell::new([HFONT::default(); 2]),
+    };
+}
+
+fn main() -> Result<()> {
+    unsafe {
+        let _single = CreateMutexW(None, true, w!("CetraTapMute"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(running) = FindWindowW(CLASS, None) {
+                let _ = SetForegroundWindow(running);
+                let _ = PostMessageW(Some(running), SHOW_WINDOW, WPARAM(0), LPARAM(0));
+            }
+            return Ok(());
+        }
+        log::start();
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            hIcon: icon(ICON_APP, SM_CXICON),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            lpszClassName: CLASS,
+            ..Default::default()
+        });
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0), CLASS, TITLE, STYLE, CW_USEDEFAULT, CW_USEDEFAULT, WIDTH, HEIGHT,
+            None, None, Some(instance), None,
+        )?;
+        let _ = ShowWindow(window, SW_SHOWNORMAL);
+
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if !IsDialogMessageW(window, &message).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+    Ok(())
+}
+
+extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match message {
+            WM_CREATE => {
+                if create(window).is_err() {
+                    return LRESULT(-1);
+                }
+            }
+            WM_HOTKEY => {
+                log::line("Play/Pause key received");
+                toggle(window);
+            }
+            WM_INPUT => {
+                log::button_report(HRAWINPUT(lparam.0 as *mut _));
+                return DefWindowProcW(window, message, wparam, lparam);
+            }
+            WM_TIMER => refresh(window),
+            WM_COMMAND => match wparam.0 & 0xffff {
+                ID_TOGGLE => {
+                    log::line("Mute button or menu clicked");
+                    toggle(window);
+                }
+                ID_COPY_LOG => {
+                    log::list_asus_devices();
+                    let text = match log::copy(window) {
+                        Ok(()) => w!("Log copied"),
+                        Err(_) => w!("Copy failed"),
+                    };
+                    let _ = SetDlgItemTextW(window, ID_COPY_LOG as i32, text);
+                }
+                ID_CLOSE_TO_TRAY => save_close_to_tray(close_to_tray(window)),
+                ID_OPEN => show(window),
+                ID_EXIT => {
+                    let _ = DestroyWindow(window);
+                }
+                _ => {}
+            },
+            TRAY_EVENT => match lparam.0 as u32 {
+                WM_LBUTTONUP => show(window),
+                WM_RBUTTONUP => tray_menu(window),
+                _ => {}
+            },
+            SHOW_WINDOW => show(window),
+            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => hide(window),
+            WM_CLOSE => {
+                if close_to_tray(window) {
+                    hide(window);
+                } else {
+                    let _ = DestroyWindow(window);
+                }
+            }
+            WM_CTLCOLORSTATIC => {
+                let context = HDC(wparam.0 as *mut _);
+                SetBkMode(context, TRANSPARENT);
+                if GetDlgCtrlID(HWND(lparam.0 as *mut _)) as usize == ID_STATUS {
+                    let live = APP.with(|a| matches!(*a.state.borrow(), Some(State::Live(_))));
+                    SetTextColor(context, if live { COLORREF(0x35791a) } else { COLORREF(0x2a1cb8) });
+                }
+                return LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize);
+            }
+            WM_DPICHANGED => {
+                let r = &*(lparam.0 as *const RECT);
+                let _ = SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                layout(window);
+            }
+            WM_ENDSESSION if wparam.0 != 0 => release_mic(),
+            WM_DESTROY => {
+                log::line("Closing");
+                let _ = UnregisterHotKey(Some(window), 1);
+                let _ = Shell_NotifyIconW(NIM_DELETE, &tray_data(window));
+                release_mic();
+                PostQuitMessage(0);
+            }
+            // Explorer restarted, so the tray icon has to be added again.
+            _ if message != 0 && message == APP.with(|a| a.taskbar_created.get()) => add_tray_icon(window),
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+        LRESULT(0)
+    }
+}
+
+unsafe fn create(window: HWND) -> Result<()> {
+    let control = |class, text, style: u32, id: usize| {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0), class, text, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+            0, 0, 0, 0, Some(window), Some(HMENU(id as *mut _)), None, None,
+        )
+    };
+    control(w!("STATIC"), w!(""), 0, ID_STATUS)?;
+    control(w!("STATIC"), w!(""), 0, ID_DETAIL)?;
+    control(w!("BUTTON"), w!("Mute"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_TOGGLE)?;
+    control(w!("BUTTON"), w!("Copy log"), WS_TABSTOP.0 | BS_PUSHBUTTON as u32, ID_COPY_LOG)?;
+    control(
+        w!("BUTTON"), w!("Keep running in the tray when I close this window"),
+        WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, ID_CLOSE_TO_TRAY,
+    )?;
+    let checked = if load_close_to_tray() { BST_CHECKED } else { BST_UNCHECKED };
+    SendDlgItemMessageW(window, ID_CLOSE_TO_TRAY as i32, BM_SETCHECK, WPARAM(checked.0 as usize), LPARAM(0));
+
+    let dpi = GetDpiForWindow(window);
+    let mut r = RECT { right: scale(WIDTH, dpi), bottom: scale(HEIGHT, dpi), ..Default::default() };
+    AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), dpi)?;
+    SetWindowPos(window, None, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER)?;
+    layout(window);
+
+    APP.with(|a| a.taskbar_created.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+    match Mic::list() {
+        Ok(names) => log::line(&format!("Mics: {}", names.join(", "))),
+        Err(e) => log::line(&format!("Could not list mics: {e}")),
+    }
+    log::list_asus_devices();
+    log::watch_buttons(window);
+    add_tray_icon(window);
+    refresh(window);
+    SetTimer(Some(window), 1, 1000, None);
+    Ok(())
+}
+
+fn scale(value: i32, dpi: u32) -> i32 {
+    value * dpi as i32 / 96
+}
+
+unsafe fn layout(window: HWND) {
+    let dpi = GetDpiForWindow(window);
+    let font = |size, weight| {
+        CreateFontW(
+            -scale(size, dpi), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+        )
+    };
+    let fonts = [font(15, 400), font(26, 600)];
+    for (id, x, y, width, height) in LAYOUT {
+        if let Ok(control) = GetDlgItem(Some(window), id as i32) {
+            let _ = MoveWindow(control, scale(x, dpi), scale(y, dpi), scale(width, dpi), scale(height, dpi), true);
+            let font = fonts[(id == ID_STATUS) as usize];
+            SendMessageW(control, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        }
+    }
+    for old in APP.with(|a| a.fonts.replace(fonts)) {
+        let _ = DeleteObject(old.into());
+    }
+}
+
+unsafe fn icon(id: usize, metric: SYSTEM_METRICS_INDEX) -> HICON {
+    let size = GetSystemMetrics(metric);
+    let instance = GetModuleHandleW(None).unwrap_or_default();
+    // LR_SHARED: Windows caches and frees these.
+    LoadImageW(Some(instance.into()), PCWSTR(id as *const u16), IMAGE_ICON, size, size, LR_SHARED)
+        .map(|handle| HICON(handle.0))
+        .unwrap_or_default()
+}
+
+// ---- Mic ----
+
+unsafe fn toggle(window: HWND) {
+    let changed = Mic::find().and_then(|mic| {
+        let mute = !mic.muted()?;
+        mic.set_muted(mute)?;
+        log::line(&format!("Set muted={mute} on {}, Windows now reports muted={}", mic.name, mic.muted()?));
+        APP.with(|a| *a.muted_by_us.borrow_mut() = mute.then_some(mic));
+        Ok(mute)
+    });
+    match changed {
+        // Low beep: muted. High beep: live.
+        Ok(mute) => {
+            std::thread::spawn(move || {
+                let _ = Beep(if mute { 400 } else { 900 }, 150);
+            });
+        }
+        Err(e) => log::line(&format!("Could not change the mic: {e}")),
+    }
+    refresh(window);
+}
+
+/// Never leave the mic muted with nothing running to unmute it.
+fn release_mic() {
+    if let Some(mic) = APP.with(|a| a.muted_by_us.take()) {
+        let _ = mic.set_muted(false);
+    }
+}
+
+unsafe fn refresh(window: HWND) {
+    // Keep trying for the key, in case another program had it when this one started.
+    let had_key = APP.with(|a| a.has_key.get());
+    let first_try = APP.with(|a| a.state.borrow().is_none());
+    let mut has_key = had_key;
+    if !had_key {
+        match RegisterHotKey(Some(window), 1, MOD_NOREPEAT, VK_MEDIA_PLAY_PAUSE.0 as u32) {
+            Ok(()) => {
+                has_key = true;
+                log::line("Got the Play/Pause key");
+            }
+            Err(e) if first_try => log::line(&format!("Could not get the Play/Pause key, will keep trying: {e}")),
+            Err(_) => {}
+        }
+    }
+    APP.with(|a| a.has_key.set(has_key));
+
+    let state = Mic::find()
+        .and_then(|mic| Ok(if mic.muted()? { State::Muted(mic.name) } else { State::Live(mic.name) }))
+        .unwrap_or(State::NoMic);
+    let before = APP.with(|a| a.state.replace(Some(state.clone())));
+    if before.as_ref() == Some(&state) && had_key == has_key {
+        return;
+    }
+    log::line(&format!("Mic state: {state:?}"));
+
+    let (status, name, button) = match &state {
+        State::Live(name) => ("Mic is live", name.as_str(), "Mute"),
+        State::Muted(name) => ("Mic is muted", name.as_str(), "Unmute"),
+        State::NoMic => ("No microphone found", "Connect the headset with its USB dongle.", "Mute"),
+    };
+    let hint = if has_key {
+        "Tap an earbud once to mute or unmute."
+    } else {
+        "Taps aren't working: another program is using Play/Pause."
+    };
+    let set = |id: usize, text: &str| {
+        let _ = SetDlgItemTextW(window, id as i32, &HSTRING::from(text));
+    };
+    set(ID_STATUS, status);
+    set(ID_DETAIL, &format!("{name}\n{hint}"));
+    set(ID_TOGGLE, button);
+    if let Ok(control) = GetDlgItem(Some(window), ID_TOGGLE as i32) {
+        let _ = EnableWindow(control, state != State::NoMic);
+    }
+    let _ = InvalidateRect(Some(window), None, true);
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &tray_data(window));
+}
+
+// ---- Window and tray ----
+
+unsafe fn show(window: HWND) {
+    let _ = ShowWindow(window, SW_SHOWNORMAL);
+    let _ = SetForegroundWindow(window);
+}
+
+unsafe fn hide(window: HWND) {
+    let _ = ShowWindow(window, SW_HIDE);
+    if !APP.with(|a| a.told_about_tray.replace(true)) {
+        let mut data = tray_data(window);
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        put(&mut data.szInfoTitle, "Still running");
+        put(&mut data.szInfo, "Click the thumbs-up icon near the clock to open it again.");
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
+unsafe fn add_tray_icon(window: HWND) {
+    let _ = Shell_NotifyIconW(NIM_ADD, &tray_data(window));
+}
+
+unsafe fn tray_data(window: HWND) -> NOTIFYICONDATAW {
+    let (id, tip) = APP.with(|a| match &*a.state.borrow() {
+        Some(State::Live(name)) => (ICON_LIVE, format!("Live: {name}")),
+        Some(State::Muted(name)) => (ICON_MUTED, format!("Muted: {name}")),
+        _ => (ICON_APP, "No microphone found".to_string()),
+    });
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: TRAY_EVENT,
+        hIcon: icon(id, SM_CXSMICON),
+        ..Default::default()
+    };
+    put(&mut data.szTip, &tip);
+    data
+}
+
+/// Copies text into a fixed-size buffer, cut to fit and always ending in a zero.
+fn put(buffer: &mut [u16], text: &str) {
+    let room = buffer.len() - 1;
+    buffer.fill(0);
+    for (slot, unit) in buffer[..room].iter_mut().zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+}
+
+unsafe fn tray_menu(window: HWND) {
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let muted = APP.with(|a| matches!(*a.state.borrow(), Some(State::Muted(_))));
+    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_TOGGLE, if muted { w!("Unmute") } else { w!("Mute") });
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
+    let mut at = POINT::default();
+    let _ = GetCursorPos(&mut at);
+    // Without this the menu stays open when the user clicks elsewhere.
+    let _ = SetForegroundWindow(window);
+    let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, at.x, at.y, None, window, None);
+    let _ = DestroyMenu(menu);
+}
+
+// ---- Setting ----
+
+unsafe fn close_to_tray(window: HWND) -> bool {
+    SendDlgItemMessageW(window, ID_CLOSE_TO_TRAY as i32, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == BST_CHECKED.0 as isize
+}
+
+unsafe fn load_close_to_tray() -> bool {
+    let (mut value, mut size) = (0u32, 4u32);
+    let read = RegGetValueW(
+        HKEY_CURRENT_USER, SETTINGS, CLOSE_TO_TRAY, RRF_RT_REG_DWORD, None,
+        Some(&mut value as *mut u32 as *mut _), Some(&mut size),
+    );
+    read.is_ok() && value != 0
+}
+
+unsafe fn save_close_to_tray(on: bool) {
+    let value = on as u32;
+    let _ = RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS, CLOSE_TO_TRAY, REG_DWORD.0, Some(&value as *const u32 as *const _), 4);
+}
