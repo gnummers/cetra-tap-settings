@@ -3,254 +3,102 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cetra Tap Settings</title>
+<title>Cetra Tap Mute</title>
+<meta name="description" content="Mute your mic with one tap on a ROG Cetra Open Wireless earbud. Free app for Windows.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Cetra Tap Mute">
+<meta property="og:description" content="Mute your mic with one tap on a ROG Cetra Open Wireless earbud. Free app for Windows.">
+<meta property="og:url" content="https://gnummers.github.io/cetra-tap-settings/">
+<meta property="og:image" content="https://gnummers.github.io/cetra-tap-settings/images/thumbs-up.png">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#ffcc33">
+<link rel="icon" href="images/favicon.png">
 <style>
-  :root { color-scheme: dark; }
+  :root { --hand: #ffcc33; --ink: #3a2500; --cuff: #1d5cb0; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #131416; color: #e8e8ea; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
-  main { max-width: 640px; margin: 0 auto; padding: 40px 20px; }
-  h1 { font-size: 26px; margin: 0 0 4px; }
-  h2 { font-size: 17px; margin: 0 0 12px; }
-  p { margin: 0 0 16px; color: #b4b6bb; }
-  section { border-top: 1px solid #33363b; padding: 24px 0; }
-  button, select { font: inherit; color: inherit; background: #24272b; border: 1px solid #4a4e55; border-radius: 6px; padding: 9px 14px; }
-  button { cursor: pointer; }
-  button.primary { background: #c8202f; border-color: #c8202f; color: #fff; font-weight: 600; }
-  button:disabled, select:disabled { opacity: .45; cursor: default; }
-  :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  .ears { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 24px; }
-  .tap { display: block; margin-bottom: 12px; color: #b4b6bb; font-size: 14px; }
-  .tap select { display: block; width: 100%; margin-top: 4px; color: #e8e8ea; font-size: 16px; }
-  #status { padding: 12px 14px; border-radius: 6px; background: #24272b; margin: 20px 0 24px; white-space: pre-line; }
-  #status.good { background: #173a26; }
-  #status.bad { background: #4a1d22; }
-  pre { background: #0b0c0d; padding: 12px; overflow: auto; max-height: 220px; font-size: 12px; }
-  summary { cursor: pointer; }
-  a { color: #ff8a94; }
+  body { margin: 0; background: #fff; color: var(--ink); font: 18px/1.55 "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
+  header { background: var(--hand); padding: 64px 0; }
+  header .wrap { display: grid; grid-template-columns: 1fr 404px; gap: 48px; align-items: center; }
+  h1 { font-size: clamp(38px, 6vw, 60px); line-height: 1.05; letter-spacing: -.02em; margin: 0 0 16px; text-wrap: balance; }
+  h2 { font-size: 28px; line-height: 1.2; margin: 0 0 16px; }
+  header p { font-size: 20px; margin: 0 0 28px; max-width: 34em; }
+  .hand { width: 88px; height: 88px; display: block; margin: 0 0 12px -6px; }
+  .app { width: 100%; max-width: 420px; height: auto; display: block; border: 1px solid var(--ink); border-radius: 8px; }
+  .download { display: inline-block; background: var(--cuff); color: #fff; font-size: 20px; font-weight: 600; text-decoration: none; padding: 14px 26px; border-radius: 8px; }
+  .download:hover { background: #164a90; }
+  header .needs { font-size: 16px; margin: 14px 0 0; }
+  main section { padding: 48px 0 0; max-width: 680px; }
+  main section:last-child { padding-bottom: 56px; }
+  ol, ul { margin: 0; padding-left: 1.4em; }
+  li { margin-bottom: 10px; }
+  a { color: var(--cuff); }
+  :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  footer { border-top: 1px solid #e4d9bf; padding: 28px 0 48px; font-size: 16px; }
+  footer p { margin: 0 0 8px; }
+  @media (max-width: 860px) {
+    header { padding: 40px 0; }
+    header .wrap { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>Cetra Tap Settings</h1>
-  <p>For the ROG Cetra Open Wireless. Unofficial, not made by ASUS.</p>
-
-  <button id="connect" class="primary">Connect headset</button>
-  <div id="status" role="status">Plug in the USB dongle, put the earbuds on, close Gear Link, then connect.</div>
-
-  <section>
-    <h2>Mute the mic with one tap</h2>
-    <p>The one headset tried so far refused this setting. On Windows, use <a href="https://github.com/gnummers/cetra-tap-settings/releases/latest">Cetra Tap Mute</a> instead. If your headset does accept it, it replaces what one tap does now, normally Play/Pause.</p>
-    <div class="row">
-      <label for="ear">Earbud</label>
-      <select id="ear" disabled>
-        <option value="both">Left and right</option>
-        <option value="left">Left only</option>
-        <option value="right">Right only</option>
-      </select>
-      <button id="mute" class="primary" disabled>Set tap once to mute</button>
-      <button id="undo" disabled>Undo all changes</button>
+<header>
+  <div class="wrap">
+    <div>
+      <img class="hand" src="images/thumbs-up.png" alt="">
+      <h1>Tap your earbud. Mute your mic.</h1>
+      <p>Cetra Tap Mute is a free Windows app for the ROG Cetra Open Wireless. One tap mutes you, another brings you back.</p>
+      <a class="download" href="https://github.com/gnummers/cetra-tap-settings/releases/latest/download/CetraTapMute.exe">Download for Windows</a>
+      <p class="needs">Needs the headset's USB dongle. It doesn't work over Bluetooth.</p>
     </div>
+    <img class="app" src="images/app.png" width="420" height="343" alt="The app window. It says Mic is live, with a Mute button and a list for choosing which earbud to tap.">
+  </div>
+</header>
+
+<main class="wrap">
+  <section>
+    <h2>Get started</h2>
+    <ol>
+      <li>Plug in the USB dongle and put your earbuds on.</li>
+      <li>Move <strong>CetraTapMute.exe</strong> to a folder where it can stay, then open it. There's nothing to install.</li>
+      <li>Windows may warn you, because the app isn't signed. If you're happy to run it, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+      <li>Tap an earbud once. A low beep in your headphones means you're muted. A high beep means you're live.</li>
+    </ol>
   </section>
 
   <section>
-    <h2>All taps</h2>
-    <div class="ears" id="ears"></div>
+    <h2>Make it yours</h2>
+    <ul>
+      <li><strong>Pick an earbud:</strong> left, right or either one.</li>
+      <li><strong>Use your own tap:</strong> click <strong>Set up tap</strong> to use something else, like a double tap.</li>
+      <li><strong>Keep it out of the way:</strong> it can sit in the tray and start with Windows.</li>
+    </ul>
   </section>
 
-  <details>
-    <summary>Technical log</summary>
-    <pre id="log"></pre>
-    <button id="copy">Copy log</button>
-  </details>
+  <section>
+    <h2>If a tap does nothing</h2>
+    <ul>
+      <li>Check that the app names your Cetra microphone. If it doesn't, plug the dongle in again.</li>
+      <li>Choose <strong>Either earbud</strong> from the list. Left and Right are new and might be the wrong way round.</li>
+      <li>Click <strong>Set up tap</strong> and follow the message in the window.</li>
+      <li>Still stuck? Click <strong>Copy log</strong> and paste it into a <a href="https://github.com/gnummers/cetra-tap-settings/issues">new issue on GitHub</a>. It lists your microphone names, Windows build number and what the headset sends, never what you type.</li>
+    </ul>
+    <p>If the app says you're live but nobody can hear you, tap three times. That's the headset's own mute, which is separate.</p>
+  </section>
+
+  <section>
+    <h2>Change your other taps</h2>
+    <p>The <a href="tap-settings/">tap settings page</a> changes what each tap does, such as play, skip or volume. Open it in Chrome or Edge on a computer.</p>
+  </section>
 </main>
 
-<script>
-"use strict";
-// Protocol, as used by ASUS Gear Link for this headset (USB 0B05:1CAC, output report 204):
-//   read : 12 42 00 00 <side>                      -> 12 42 00 00 <side> <count> (<tap> <action>)*
-//   write: 51 42 00 00 <side> 01 <tap> <action>    -> 51 42 00 00 ...
-//   error: FF AA <first four bytes of the request>
-const VENDOR = 0x0b05, PRODUCT = 7340, REPORT = 204;
-const READ = 0x12, WRITE = 0x51, GESTURE = 0x42;
-const MUTE = 8;
-const SIDES = { left: 1, right: 2 };
-const TAPS = ["Tap once", "Tap twice", "Tap 3 times", "Tap 4 times"];
-// 0-6 are offered by Gear Link for this model. 8 is "Mute/Unmute Microphone" on the
-// Cetra True Wireless II, which uses the same command, so it is unconfirmed here.
-const ACTIONS = { 0: "No function", 1: "Play/Pause", 2: "Next track", 3: "Previous track",
-  4: "Volume up", 5: "Volume down", 6: "Voice assistant (Bluetooth only)", 8: "Mute/unmute mic" };
-
-const $ = id => document.getElementById(id);
-let device = null, busy = false;
-let current = null;   // { left: {tap: action}, right: {...} }
-let original = null;  // the same, as first read after connecting
-
-const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join(" ");
-const log = text => { $("log").textContent += text + "\n"; };
-const say = (text, kind = "") => { $("status").textContent = text; $("status").className = kind; log("* " + text); };
-const actionName = a => ACTIONS[a] ?? `Unknown action ${a}`;
-
-function sendOnce(bytes, timeout) {
-  const target = device;
-  return new Promise((resolve, reject) => {
-    const finish = (settle, value) => {
-      clearTimeout(timer);
-      target.removeEventListener("inputreport", onReport);
-      settle(value);
-    };
-    const onReport = event => {
-      if (event.reportId !== REPORT) return;
-      const r = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
-      const matches = offset => [0, 1, 2, 3].every(i => r[offset + i] === bytes[i]);
-      if (r[0] === 0xff && r[1] === 0xaa && matches(2)) {
-        log("< " + hex(r.slice(0, 20)));
-        finish(reject, new Error("REFUSED"));
-      } else if (matches(0)) {
-        log("< " + hex(r.slice(0, 20)));
-        finish(resolve, r.slice(4));
-      }
-    };
-    const timer = setTimeout(() => finish(reject, new Error("NO_REPLY")), timeout);
-    target.addEventListener("inputreport", onReport);
-    log("> " + hex(bytes));
-    target.sendReport(REPORT, new Uint8Array(bytes)).catch(e => finish(reject, e));
-  });
-}
-
-async function readSide(side) {
-  const r = await sendOnce([READ, GESTURE, 0, 0, SIDES[side]], 3000);
-  if (r[0] !== SIDES[side] || 2 + r[1] * 2 > r.length) throw new Error("BAD_REPLY");
-  const taps = {};
-  for (let i = 0; i < r[1]; i++) taps[r[2 + i * 2]] = r[3 + i * 2];
-  return taps;
-}
-
-const writeTap = (side, tap, action) =>
-  sendOnce([WRITE, GESTURE, 0, 0, SIDES[side], 1, tap, action], 3000);
-
-// Write, then read back. Puts the old action back if the headset did not keep the new one.
-async function change(side, tap, action) {
-  const before = current[side][tap];
-  if (before === action) return true;
-  let refused = false;
-  try { await writeTap(side, tap, action); }
-  catch (e) { if (e.message !== "REFUSED") throw e; refused = true; }
-  current[side] = await readSide(side);
-  if (!refused && current[side][tap] === action) return true;
-  if (current[side][tap] !== before) {
-    await writeTap(side, tap, before);
-    current[side] = await readSide(side);
-    if (current[side][tap] !== before) throw new Error("RESTORE_FAILED");
-  }
-  return false;
-}
-
-function render() {
-  $("ears").replaceChildren(...Object.keys(SIDES).map(side => {
-    const box = document.createElement("div");
-    const title = document.createElement("h2");
-    title.textContent = side === "left" ? "Left earbud" : "Right earbud";
-    box.append(title);
-    TAPS.forEach((name, tap) => {
-      const label = document.createElement("label");
-      label.className = "tap";
-      label.textContent = name;
-      const select = document.createElement("select");
-      select.id = `${side}-${tap}`;
-      const value = current?.[side][tap];
-      const ids = Object.keys(ACTIONS).map(Number);
-      if (value !== undefined && !ids.includes(value)) ids.push(value);
-      if (value === undefined) select.add(new Option("Not read yet", ""));
-      ids.forEach(id => select.add(new Option(actionName(id), id)));
-      select.value = value ?? "";
-      select.disabled = busy || !device || value === undefined;
-      select.onchange = () => run(() => apply([side], tap, Number(select.value)));
-      label.append(select);
-      box.append(label);
-    });
-    return box;
-  }));
-  const ready = device && current && !busy;
-  $("connect").disabled = busy;
-  $("connect").textContent = device ? "Reconnect headset" : "Connect headset";
-  $("ear").disabled = $("mute").disabled = !ready;
-  $("undo").disabled = !ready || JSON.stringify(current) === JSON.stringify(original);
-}
-
-function explain(e) {
-  switch (e.message) {
-    case "NO_REPLY": return "The headset did not answer. Take both earbuds out of the case, check they are using the USB dongle and not Bluetooth, then reconnect.";
-    case "REFUSED": return "The headset refused the request. Reconnect and try again.";
-    case "RESTORE_FAILED": return "The headset would not go back to its earlier setting. Open Gear Link and reset the gestures there.";
-    default: return `Something went wrong: ${e.message}`;
-  }
-}
-
-async function run(task) {
-  if (busy) return;
-  busy = true; render();
-  try { await task(); }
-  catch (e) { say(explain(e), "bad"); }
-  finally { busy = false; render(); }
-}
-
-async function apply(sides, tap, action) {
-  say("Saving...");
-  const failed = [];
-  for (const side of sides) if (!await change(side, tap, action)) failed.push(side);
-  if (!failed.length) {
-    say(`Saved: ${TAPS[tap].toLowerCase()} on ${sides.join(" and ")} is now "${actionName(action)}".` +
-      (action === MUTE ? "\nNow tap once and check that the mic really mutes. If it doesn't, press Undo all changes." : ""), "good");
-  } else {
-    say(`The headset did not accept "${actionName(action)}" on: ${failed.join(" and ")}. The earlier setting is still in place there.` +
-      (action === MUTE ? "\nThis model's firmware does not seem to support mic mute as a custom tap." : ""), "bad");
-  }
-}
-
-$("connect").onclick = () => run(async () => {
-  if (!navigator.hid) return say("This browser can't talk to USB devices. Open this file in Chrome or Edge on a computer.", "bad");
-  const found = await navigator.hid.requestDevice({ filters: [{ vendorId: VENDOR, productId: PRODUCT, usagePage: 0xff00 }] });
-  if (!found.length) return say("No headset chosen. If the list was empty, check that the USB dongle is plugged in.", "bad");
-  const pick = found.find(d => d.collections.some(c => c.outputReports?.some(r => r.reportId === REPORT)));
-  if (!pick) return say("That device doesn't have the settings channel this app needs.", "bad");
-  device = null; current = null; original = null;
-  if (!pick.opened) await pick.open();
-  device = pick;
-  log(`Connected: ${pick.productName}`);
-  say("Reading current settings...");
-  const read = { left: await readSide("left"), right: await readSide("right") };
-  current = read;
-  original = structuredClone(read);
-  say("Connected. Nothing has been changed yet.", "good");
-});
-
-$("mute").onclick = () => run(() =>
-  apply($("ear").value === "both" ? ["left", "right"] : [$("ear").value], 0, MUTE));
-
-$("undo").onclick = () => run(async () => {
-  say("Undoing...");
-  let ok = true;
-  for (const side of Object.keys(SIDES))
-    for (const tap of Object.keys(original[side]))
-      if (!await change(side, Number(tap), original[side][tap])) ok = false;
-  ok ? say("Back to the settings from when you connected.", "good")
-     : say("Some settings could not be put back. Reset the gestures in Gear Link.", "bad");
-});
-
-$("copy").onclick = async () => {
-  try { await navigator.clipboard.writeText($("log").textContent); $("copy").textContent = "Copied"; }
-  catch { $("copy").textContent = "Select the text above and press Ctrl+C"; }
-};
-
-navigator.hid?.addEventListener("disconnect", event => {
-  if (event.device !== device) return;
-  device = null; current = null; original = null;
-  say("Headset disconnected. Plug the dongle back in and connect again.", "bad");
-  render();
-});
-
-render();
-</script>
+<footer>
+  <div class="wrap">
+    <p>Thank you to Blight for his help testing and his ideas.</p>
+    <p>Free to use, change and share under the <a href="https://github.com/gnummers/cetra-tap-settings/blob/main/LICENSE">GNU GPL v3</a>. <a href="https://github.com/gnummers/cetra-tap-settings">See the code</a>.</p>
+    <p>So far this has been tested on one real headset. Unofficial, not made by or connected with ASUS.</p>
+  </div>
+</footer>
 </body>
 </html>

@@ -2,6 +2,8 @@
 
 Two small tools for the ROG Cetra Open Wireless. Unofficial, not made by or connected with ASUS.
 
+**Sharing this with a friend? Send them https://gnummers.github.io/cetra-tap-settings/**
+
 ## Cetra Tap Mute (Windows)
 
 Mutes and unmutes your mic with one tap on an earbud.
@@ -37,7 +39,7 @@ To build it, install Rust and run `cargo build --release` in `tap-mute`.
 
 Changes what each tap does, without Gear Link. Open it in Chrome or Edge on a computer, with the USB dongle plugged in:
 
-https://gnummers.github.io/cetra-tap-settings/
+https://gnummers.github.io/cetra-tap-settings/tap-settings/
 
 It can also try to set mic mute as a tap. The one headset tried so far refused it, and the page keeps the earlier setting when that happens.
 
